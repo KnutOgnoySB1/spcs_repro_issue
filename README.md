@@ -4,21 +4,10 @@ Reproduces the bug where `session.write_pandas`, `Registry.log_model`, and `CREA
 fail under `executeAsCaller: true` due to Snowflake-internal runtime objects (`SNOWPARK_TEMP_TABLE_*`,
 `bundle_module_code_*`) requiring CALLER OWNERSHIP that cannot be pre-granted.
 
-## Prerequisites
-
-- Docker
-- [Snowflake CLI](https://docs.snowflake.com/en/developer-guide/snowflake-cli/index) (`snow`)
-- An SPCS compute pool
-- `ML_DATABASE` and `ML_SCHEMA` set in `app.py` (the database/schema where models and tables will be written)
-
 ## Configure
 
-Edit `app.py` and set:
-
-```python
-ML_DATABASE = "<your database>"
-ML_SCHEMA   = "<your schema>"
-```
+Set `ML_DATABASE` and `ML_SCHEMA` in the service spec env (see Deploy section) to point at a database
+and schema your role has access to.
 
 ## Build and push
 
@@ -51,6 +40,9 @@ CREATE SERVICE <database>.<schema>.SPCS_CALLER_REPRO
       containers:
       - name: repro
         image: /<database>/<schema>/repro:latest
+        env:
+          ML_DATABASE: "<your_database>"
+          ML_SCHEMA: "<your_schema>"
         endpoints:
         - name: api
           port: 8080
@@ -76,7 +68,7 @@ Open each URL in a browser **while logged into Snowflake** — SPCS ingress inje
 
 | Endpoint | Expected result |
 |----------|----------------|
-| `https://<ingress-url>/reproduce/identity` | OK — confirms caller identity and grants |
+| `https://<ingress-url>/reproduce/identity` | OK — caller identity + CALLER grants |
 | `https://<ingress-url>/reproduce/write_pandas` | FAILS — `SNOWPARK_TEMP_TABLE_*` requires CALLER OWNERSHIP |
 | `https://<ingress-url>/reproduce/log_model` | FAILS — `bundle_module_code_*` stage not authorized |
-| `https://<ingress-url>/reproduce/create_model` | FAILS — `bundle_module_code_*` stage not authorized (direct SQL path) |
+| `https://<ingress-url>/reproduce/create_model` | FAILS — `bundle_module_code_*` stage not authorized (slow, wait for response) |

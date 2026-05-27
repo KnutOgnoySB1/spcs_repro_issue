@@ -8,14 +8,11 @@ Endpoints:
   GET /reproduce/identity         - confirm caller identity and grants
   GET /reproduce/write_pandas     - FAILS: SNOWPARK_TEMP_TABLE_* requires CALLER OWNERSHIP
   GET /reproduce/log_model        - FAILS: bundle_module_code_* stage not authorized
-  GET /reproduce/create_model     - FAILS: bundle_module_code_* stage not authorized (direct SQL path)
+  GET /reproduce/create_model     - FAILS: bundle_module_code_* stage not authorized (slow, wait for JSON)
 """
 import logging
 import os
-import tempfile
-from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import uvicorn
 from fastapi import FastAPI, Request
@@ -28,16 +25,18 @@ logger = logging.getLogger("uvicorn")
 # Environment variables below will be automatically populated by Snowflake.
 SNOWFLAKE_ACCOUNT = os.getenv("SNOWFLAKE_ACCOUNT")
 SNOWFLAKE_HOST = os.getenv("SNOWFLAKE_HOST")
-ML_DATABASE = "<ML_DATABASE>"
-ML_SCHEMA = "<ML_SCHEMA>"
+ML_DATABASE = os.environ["ML_DATABASE"]
+ML_SCHEMA = os.environ["ML_SCHEMA"]
+
+app = FastAPI()
 
 
-def get_login_token():
-    with open("/snowflake/session/token", "r") as f:
+def get_login_token() -> str:
+    with open("/snowflake/session/token") as f:
         return f.read()
 
 
-def get_connection_params(ingress_user_token=None):
+def get_connection_params(ingress_user_token: str | None = None) -> dict:
     if ingress_user_token:
         logger.info("Creating a session on behalf of the current user.")
         token = get_login_token() + "." + ingress_user_token
@@ -55,35 +54,42 @@ def get_connection_params(ingress_user_token=None):
     }
 
 
-def _try(label, fn):
-    try:
-        result = fn()
-        return {"step": label, "status": "OK", **({"detail": result} if result else {})}
-    except Exception as e:
-        return {"step": label, "status": "FAILED", "error": str(e)}
+def _caller_session(user_token: str | None) -> Session:
+    return Session.builder.configs(get_connection_params(user_token)).create()
 
 
-def _identity(session):
+def _identity(session: Session) -> dict:
+    session.use_database(ML_DATABASE)
+    session.use_schema(ML_SCHEMA)
     return {
-        "current_user": session.sql("SELECT CURRENT_USER()").collect()[0][0],
-        "current_role": session.sql("SELECT CURRENT_ROLE()").collect()[0][0],
-        "current_db":   session.sql("SELECT CURRENT_DATABASE()").collect()[0][0],
+        "current_user":   session.sql("SELECT CURRENT_USER()").collect()[0][0],
+        "current_role":   session.sql("SELECT CURRENT_ROLE()").collect()[0][0],
+        "current_db":     session.sql("SELECT CURRENT_DATABASE()").collect()[0][0],
         "current_schema": session.sql("SELECT CURRENT_SCHEMA()").collect()[0][0],
     }
 
 
-app = FastAPI()
+def _make_classifier() -> tuple[pd.DataFrame, RandomForestClassifier]:
+    X = pd.DataFrame({"f1": [1.0, 2.0, 3.0, 4.0], "f2": [0.1, 0.2, 0.3, 0.4]})
+    y = pd.Series([0, 1, 0, 1])
+    return X, RandomForestClassifier(n_estimators=3).fit(X, y)
 
 
-def _caller_session(user_token: str) -> Session:
-    return Session.builder.configs(get_connection_params(user_token)).create()
+def _try(label: str, fn) -> dict:
+    try:
+        fn()
+        return {"step": label, "status": "OK"}
+    except Exception as e:
+        return {"step": label, "status": "FAILED", "error": str(e)}
 
+
+# ── Endpoints ──────────────────────────────────────────────────────────────────
 
 @app.get("/reproduce/identity")
 def test_identity(request: Request):
-    """Confirm caller identity and CALLER grants — positive control."""
-    ingress_user_token = request.headers.get("Sf-Context-Current-User-Token")
-    with _caller_session(ingress_user_token) as session:
+    """Confirm caller identity and CALLER grants."""
+    user_token = request.headers.get("Sf-Context-Current-User-Token")
+    with _caller_session(user_token) as session:
         grants = session.sql("SHOW GRANTS ON ACCOUNT").collect()
         caller_grants = [
             f"{g['privilege']} on {g['granted_on']} -> {g['grantee_name']}"
@@ -92,16 +98,11 @@ def test_identity(request: Request):
         return {**_identity(session), "caller_grants": caller_grants}
 
 
-
 @app.get("/reproduce/write_pandas")
 def test_write_pandas(request: Request):
-    """FAILS: write_pandas internally creates SNOWPARK_TEMP_TABLE_* which requires CALLER OWNERSHIP.
-
-    Expected error: Insufficient privileges to operate on table 'SNOWPARK_TEMP_TABLE_*'.
-    This executable runs with restricted caller's rights.
-    """
-    ingress_user_token = request.headers.get("Sf-Context-Current-User-Token")
-    with _caller_session(ingress_user_token) as session:
+    """FAILS: write_pandas creates SNOWPARK_TEMP_TABLE_* which requires CALLER OWNERSHIP."""
+    user_token = request.headers.get("Sf-Context-Current-User-Token")
+    with _caller_session(user_token) as session:
         return {
             **_identity(session),
             **_try(
@@ -120,50 +121,62 @@ def test_write_pandas(request: Request):
 
 @app.get("/reproduce/log_model")
 def test_log_model(request: Request):
-    """FAILS: Registry.log_model internally creates bundle_module_code_* stage which is not authorized.
-
-    Expected error: Stage 'bundle_module_code_*' does not exist or operation not authorized.
-    Uses conda_dependencies to skip network resolution — no internet access required.
-    """
-    ingress_user_token = request.headers.get("Sf-Context-Current-User-Token")
-    with _caller_session(ingress_user_token) as session:
-        X = pd.DataFrame({"f1": [1.0, 2.0, 3.0, 4.0], "f2": [0.1, 0.2, 0.3, 0.4]})
-        y = pd.Series([0, 1, 0, 1])
-        clf = RandomForestClassifier(n_estimators=3).fit(X, y)
-
-        def _run():
-            Registry(session=session, database_name=ML_DATABASE, schema_name=ML_SCHEMA).log_model(
-                clf,
-                model_name="SPCS_CALLER_REPRO_MODEL",
-                version_name="V1",
-                sample_input_data=X,
-                conda_dependencies=["scikit-learn"],
-                options={"relax_version": False},
-            )
-
-        return {**_identity(session), **_try("Registry.log_model", _run)}
+    """FAILS: Registry.log_model creates bundle_module_code_* stage which is not authorized."""
+    user_token = request.headers.get("Sf-Context-Current-User-Token")
+    with _caller_session(user_token) as session:
+        X, clf = _make_classifier()
+        return {
+            **_identity(session),
+            **_try(
+                "Registry.log_model",
+                lambda: Registry(
+                    session=session,
+                    database_name=ML_DATABASE,
+                    schema_name=ML_SCHEMA,
+                ).log_model(
+                    clf,
+                    model_name="SPCS_CALLER_REPRO_MODEL",
+                    version_name="V1",
+                    sample_input_data=X,
+                    conda_dependencies=["scikit-learn"],
+                    options={"relax_version": False},
+                ),
+            ),
+        }
 
 
 @app.get("/reproduce/create_model")
 def test_create_model(request: Request):
-    """FAILS: CREATE MODEL FROM @stage internally creates bundle_module_code_* which is not authorized.
+    """FAILS: CREATE MODEL FROM @stage creates bundle_module_code_* which is not authorized.
 
-    This exercises the direct SQL path used by snowflake-ml internals, bypassing the Python SDK.
-    Expected error: Stage 'bundle_module_code_*' does not exist or operation not authorized.
+    Slow — serializes a real model bundle before hitting the SQL failure. Wait for the JSON response.
     """
-    ingress_user_token = request.headers.get("Sf-Context-Current-User-Token")
-    with _caller_session(ingress_user_token) as session:
+    user_token = request.headers.get("Sf-Context-Current-User-Token")
+    with _caller_session(user_token) as session:
+        from snowflake.ml.model import type_hints as model_types
+        from snowflake.ml.model._model_composer import model_composer
+
+        X, clf = _make_classifier()
+        stage = f"{ML_DATABASE}.{ML_SCHEMA}.repro_bundle"
+
         def _run():
-            # Upload a minimal valid model bundle to a user-created temp stage first
-            session.sql("CREATE OR REPLACE TEMPORARY STAGE create_model_repro_stage").collect()
-            local = Path(tempfile.gettempdir()) / "MANIFEST.yml"
-            local.write_text("manifest_version: 1\nname: repro\n")
-            session.sql(f"PUT 'file://{local}' @create_model_repro_stage OVERWRITE=TRUE").collect()
-            # This is where the internal bundle_module_code_* failure surfaces
+            session.sql(f"CREATE STAGE IF NOT EXISTS {stage}").collect()
+            mc = model_composer.ModelComposer(
+                session=session,
+                stage_path=f"@{stage}/repro",
+                statement_params=None,
+            )
+            mc.save(
+                name="SPCS_REPRO_MODEL",
+                model=clf,
+                sample_input_data=X,
+                task=model_types.Task.UNKNOWN,
+                options={"relax_version": False, "embed_local_ml_library": False},
+            )
             session.sql(
                 f"CREATE OR REPLACE MODEL {ML_DATABASE}.{ML_SCHEMA}.SPCS_CREATE_MODEL_REPRO "
                 f"WITH VERSION V1 "
-                f"FROM @create_model_repro_stage"
+                f"FROM @{stage}/repro"
             ).collect()
 
         return {**_identity(session), **_try("CREATE MODEL FROM @stage", _run)}
