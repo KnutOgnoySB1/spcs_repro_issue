@@ -1,0 +1,7 @@
+snowflake-snowpark-python==1.23.0
+snowflake-ml-python==1.7.0
+fastapi==0.115.0
+uvicorn==0.31.0
+scikit-learn==1.5.2
+pandas
+numpy
