@@ -1,34 +1,37 @@
--- Caller's Rights:
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL DATABASES IN ACCOUNT TO ROLE public;                                                                                        
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL SCHEMAS IN ACCOUNT TO ROLE public;                                                                                          
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL TABLES IN ACCOUNT TO ROLE public;  
+-- ============================================================
+-- SPCS executeAsCaller Reproduction — Setup Worksheet
+--
+-- Replace all <placeholders> before running.
+-- ============================================================
 
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL VIEWS IN ACCOUNT TO ROLE public;                                                                                            
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL FUNCTIONS IN ACCOUNT TO ROLE public;                                                                                        
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL PROCEDURES IN ACCOUNT TO ROLE public;                                                                                       
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL WAREHOUSES IN ACCOUNT TO ROLE public;  
+-- ── 1. Caller's rights grants ────────────────────────────────
+-- Grant the calling role inherited caller privileges so token
+-- plumbing is confirmed correct before testing the failing ops.
 
-GRANT ALL INHERITED CALLER PRIVILEGES
+GRANT ALL INHERITED CALLER PRIVILEGES ON ALL DATABASES  IN ACCOUNT TO ROLE <your_role>;
+GRANT ALL INHERITED CALLER PRIVILEGES ON ALL SCHEMAS    IN ACCOUNT TO ROLE <your_role>;
+GRANT ALL INHERITED CALLER PRIVILEGES ON ALL TABLES     IN ACCOUNT TO ROLE <your_role>;
+GRANT ALL INHERITED CALLER PRIVILEGES ON ALL VIEWS      IN ACCOUNT TO ROLE <your_role>;
+GRANT ALL INHERITED CALLER PRIVILEGES ON ALL STAGES     IN ACCOUNT TO ROLE <your_role>;
+GRANT ALL INHERITED CALLER PRIVILEGES ON ALL MODELS     IN ACCOUNT TO ROLE <your_role>;
+GRANT ALL INHERITED CALLER PRIVILEGES ON ALL WAREHOUSES IN ACCOUNT TO ROLE <your_role>;
 
-GRANT ALL CALLER PRIVILEGES ON WAREHOUSE COMPUTE_WH TO ROLE public;
+-- ── 2. Deploy service ────────────────────────────────────────
 
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL STAGES IN ACCOUNT TO ROLE PUBLIC;
-
-GRANT ALL INHERITED CALLER PRIVILEGES ON ALL MODELS IN ACCOUNT TO ROLE PUBLIC;
-
-
--- Service
-CREATE SERVICE DATAPLATTFORM.PUBLIC.SPCS_CALLER_REPRO
-  IN COMPUTE POOL KERNEL_COMPUTE_POOL
+CREATE SERVICE <database>.<schema>.SPCS_CALLER_REPRO
+  IN COMPUTE POOL <your_compute_pool>
   FROM SPECIFICATION $$
     spec:
       containers:
       - name: repro
-        image: /dataplattform/public/repro:latest
-      endpoints:
-      - name: api
-        port: 8080
-        public: true
+        image: /<database>/<schema>/repro:latest
+        env:
+          ML_DATABASE: "<your_database>"
+          ML_SCHEMA: "<your_schema>"
+        endpoints:
+        - name: api
+          port: 8080
+          public: true
     capabilities:
       securityContext:
         executeAsCaller: true
@@ -36,5 +39,14 @@ CREATE SERVICE DATAPLATTFORM.PUBLIC.SPCS_CALLER_REPRO
   MIN_INSTANCES = 1
   MAX_INSTANCES = 1;
 
+-- ── 3. Get ingress URL ───────────────────────────────────────
 
-SHOW ENDPOINTS IN SERVICE DATAPLATTFORM.PUBLIC.SPCS_CALLER_REPRO;
+SHOW ENDPOINTS IN SERVICE <database>.<schema>.SPCS_CALLER_REPRO;
+
+-- ── 4. Check service logs (if needed) ───────────────────────
+
+CALL SYSTEM$GET_SERVICE_LOGS('<database>.<schema>.SPCS_CALLER_REPRO', 0, 'repro', 100);
+
+-- ── 5. Tear down ─────────────────────────────────────────────
+
+DROP SERVICE IF EXISTS <database>.<schema>.SPCS_CALLER_REPRO;
