@@ -9,6 +9,8 @@ fail under `executeAsCaller: true` due to Snowflake-internal runtime objects (`S
 Set `ML_DATABASE` and `ML_SCHEMA` in the service spec env (see Deploy section) to point at a database
 and schema your role has access to.
 
+Read worksheet.sql to see which grants are needed.
+
 ## Build and push
 
 ```bash
