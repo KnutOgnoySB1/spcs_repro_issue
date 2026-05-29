@@ -74,3 +74,7 @@ Open each URL in a browser **while logged into Snowflake** — SPCS ingress inje
 | `https://<ingress-url>/reproduce/write_pandas` | FAILS — `SNOWPARK_TEMP_TABLE_*` requires CALLER OWNERSHIP |
 | `https://<ingress-url>/reproduce/log_model` | FAILS — `bundle_module_code_*` stage not authorized |
 | `https://<ingress-url>/reproduce/create_model` | FAILS — `bundle_module_code_*` stage not authorized (slow, wait for response) |
+| `https://<ingress-url>/reproduce/set_metric` | FAILS — `restricted caller's rights` on existing model |
+
+> **Note for `/reproduce/set_metric`:** the endpoint targets model `SPCS_CALLER_REPRO_MODEL / V1`.
+> Log it first (e.g. via `/reproduce/log_model` from outside SPCS, or manually) before hitting this endpoint.

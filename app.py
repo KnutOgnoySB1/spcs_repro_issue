@@ -9,6 +9,7 @@ Endpoints:
   GET /reproduce/write_pandas     - FAILS: SNOWPARK_TEMP_TABLE_* requires CALLER OWNERSHIP
   GET /reproduce/log_model        - FAILS: bundle_module_code_* stage not authorized
   GET /reproduce/create_model     - FAILS: bundle_module_code_* stage not authorized (slow, wait for JSON)
+  GET /reproduce/set_metric       - FAILS: restricted caller's rights on existing model
 """
 import logging
 import os
@@ -180,6 +181,28 @@ def test_create_model(request: Request):
             ).collect()
 
         return {**_identity(session), **_try("CREATE MODEL FROM @stage", _run)}
+
+
+MODEL_NAME = "SPCS_CALLER_REPRO_MODEL"
+MODEL_VERSION = "V1"
+
+
+@app.get("/reproduce/set_metric")
+def test_set_metric(request: Request):
+    """FAILS: set_metric raises restricted caller's rights on an existing model."""
+    user_token = request.headers.get("Sf-Context-Current-User-Token")
+    with _caller_session(user_token) as session:
+        return {
+            **_identity(session),
+            **_try(
+                "ModelVersion.set_metric",
+                lambda: Registry(
+                    session=session,
+                    database_name=ML_DATABASE,
+                    schema_name=ML_SCHEMA,
+                ).get_model(MODEL_NAME).version(MODEL_VERSION).set_metric("diag_marker", 1.0),
+            ),
+        }
 
 
 if __name__ == "__main__":
